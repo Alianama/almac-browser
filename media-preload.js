@@ -54,7 +54,8 @@ addEventListener('click', e => {
 
 // YouTube: iklan disisipkan server ke stream (SSAP/SABR), jadi tidak bisa diblokir/dibuang tanpa layar "Pemblokir iklan"
 // atau error putar. Iklan dibiarkan dimuat (Ghostery mati di youtube.com, lihat blockOn di main.js), lalu dibisukan dan
-// dilompati ke akhir + tombol Skip diklik -> bagi server iklan "sudah diputar".
+// tombol Skip diklik begitu muncul. Jangan lompati currentTime/playbackRate iklan: ping laporan iklan jadi mustahil
+// (iklan 15 dtk "selesai" dalam 0,25 dtk) dan YouTube menampilkan layar "Pemblokir iklan" walau adblock mati.
 contextBridge.executeInMainWorld({
   func: () => {
     if (!/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname)) return
@@ -65,7 +66,6 @@ contextBridge.executeInMainWorld({
       if (p.classList.contains('ad-showing')) {
         if (muted === null) muted = v.muted
         v.muted = true
-        if (isFinite(v.duration) && v.currentTime < v.duration - 0.1) v.currentTime = v.duration - 0.1
         p.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button')?.click()
       } else if (muted !== null) { v.muted = muted; muted = null }
     }, 250)
