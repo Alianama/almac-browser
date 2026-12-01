@@ -82,7 +82,7 @@ process.on('uncaughtException', e => {
 })
 
 let win, blocker, updater
-let state = { profiles: [], activeProfile: null, tabs: [], theme: 'system', skin: 'classic', extPrefs: {}, sitePerms: {}, sidebar: { mode: 'pinned', width: SIDEBAR }, bookmarkBar: true, favicons: {}, searchEngine: 'google', newTabPage: 'almac', sleepAfter: 10, zoom: {}, splitRatio: {}, customDns: '', dnsMode: 'auto', blockJavaScript: false, cookiePolicy: 'allow', doNotTrack: false, hardwareAcceleration: true, httpsOnly: true, stripTracking: true, adblock: true, privateWipeAfter: 0, stats: {}, pwLockAfter: 15, pwTouchId: false, dl: { mode: 'auto', dir: '', lastDir: '' }, pet: { out: false }, tabsEaten: 0, tabGroups: {}, boosts: {}, certTrust: {}, seenVersion: '', focus: { until: 0, sites: ['youtube.com', 'x.com', 'twitter.com', 'instagram.com', 'facebook.com', 'tiktok.com', 'reddit.com'] } } // splitRatio: grup split -> rasio panel kiri // sleepAfter: menit, 0 = tidak pernah // tabs: {id, profileId, url, title, favicon, lastActive, blocked, view}
+let state = { profiles: [], activeProfile: null, tabs: [], theme: 'system', skin: 'classic', extPrefs: {}, sitePerms: {}, sidebar: { mode: 'pinned', width: SIDEBAR }, bookmarkBar: true, favicons: {}, searchEngine: 'google', newTabPage: 'almac', sleepAfter: 10, zoom: {}, splitRatio: {}, customDns: '', dnsMode: 'auto', blockJavaScript: false, cookiePolicy: 'allow', doNotTrack: false, hardwareAcceleration: true, httpsOnly: true, stripTracking: true, adblock: true, hideShorts: false, privateWipeAfter: 0, stats: {}, pwLockAfter: 15, pwTouchId: false, dl: { mode: 'auto', dir: '', lastDir: '' }, pet: { out: false }, tabsEaten: 0, tabGroups: {}, boosts: {}, certTrust: {}, seenVersion: '', focus: { until: 0, sites: ['youtube.com', 'x.com', 'twitter.com', 'instagram.com', 'facebook.com', 'tiktok.com', 'reddit.com'] } } // splitRatio: grup split -> rasio panel kiri // sleepAfter: menit, 0 = tidak pernah // tabs: {id, profileId, url, title, favicon, lastActive, blocked, view}
 const ctx = {} // profileId -> { ses, extensions }
 let nextTabId = 1
 let modalOpen = false // modal pixel terbuka -> halaman web (native view) disembunyikan
@@ -330,7 +330,8 @@ const uid = prefix => prefix + Date.now().toString(36) + Math.random().toString(
 const hostOf = url => { try { return new URL(url).hostname } catch { return '' } }
 // adblock bisa dimatikan (rumah Almi). YouTube selalu tanpa Ghostery: iklannya disisipkan server ke stream (SSAP/SABR),
 // jadi memblokir/membuang data iklan = layar "Pemblokir iklan" atau error putar. Iklannya dilewati media-preload.js.
-const blockOn = wc => !!blocker && state.adblock && !/(^|\.)youtube\.com$/.test(hostOf(wc?.getURL?.()))
+// request tanpa webContents (service worker, beacon) -> pakai referrer, kalau tidak ping iklan YouTube ikut diblokir
+const blockOn = (wc, ref) => !!blocker && state.adblock && !/(^|\.)youtube\.com$/.test(hostOf(wc?.getURL?.() || ref))
 const profileOf = id => state.profiles.find(p => p.id === id)
 // ikon emoji versi lama -> ikon Lucide animasi
 const EMOJI_ICON = {
@@ -534,7 +535,7 @@ function flush() {
     blockJavaScript: !!state.blockJavaScript, cookiePolicy: state.cookiePolicy || 'allow',
     doNotTrack: !!state.doNotTrack, hardwareAcceleration: state.hardwareAcceleration !== false,
     music: !!musicWin,
-    httpsOnly: state.httpsOnly, stripTracking: state.stripTracking, privateWipeAfter: state.privateWipeAfter,
+    httpsOnly: state.httpsOnly, stripTracking: state.stripTracking, hideShorts: !!state.hideShorts, privateWipeAfter: state.privateWipeAfter,
     focusUntil: focusOn() ? state.focus.until : 0, focusSites: state.focus.sites,
     canReopen: closedTabs.length > 0,
     allSleeping: !state.tabs.some(t => t.view),
@@ -695,7 +696,7 @@ function profileCtx(profileId, container) {
         if (clean !== details.url) return callback({ redirectURL: clean })
       }
     }
-    blockOn(details.webContents) ? blocker.onBeforeRequest(details, callback) : callback({})
+    blockOn(details.webContents, details.referrer) ? blocker.onBeforeRequest(details, callback) : callback({})
   })
   ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (details, callback) => {
     const h = details.responseHeaders
@@ -711,9 +712,9 @@ function profileCtx(profileId, container) {
     if (key && dropCookies(details)) {
       const responseHeaders = { ...h }
       delete responseHeaders[key]
-      return blockOn(details.webContents) ? blocker.onHeadersReceived({ ...details, responseHeaders }, r => callback({ responseHeaders, ...r })) : callback({ responseHeaders })
+      return blockOn(details.webContents, details.referrer) ? blocker.onHeadersReceived({ ...details, responseHeaders }, r => callback({ responseHeaders, ...r })) : callback({ responseHeaders })
     }
-    blockOn(details.webContents) ? blocker.onHeadersReceived(details, callback) : callback({})
+    blockOn(details.webContents, details.referrer) ? blocker.onHeadersReceived(details, callback) : callback({})
   })
   const findTab = wc => state.tabs.find(t => t.view?.webContents === wc)
   const extensions = new ElectronChromeExtensions({
@@ -872,7 +873,8 @@ function wake(t, view) {
   wc.on('media-paused', () => { t.playing = false })
   wc.on('audio-state-changed', () => { t.lastAudible = Date.now(); render() }) // ikon speaker di tab; mulai/berhenti bersuara = baru saja bersuara
   wc.on('context-menu', (_, p) => pageMenu(wc, t, p).popup({ window: win }))
-  wc.on('dom-ready', () => { applyBoost(wc); viewJson(wc) })
+  wc.on('dom-ready', () => { applyBoost(wc); viewJson(wc); hideShorts(wc) })
+  for (const ev of ['did-navigate', 'did-navigate-in-page']) wc.on(ev, (_, url) => { const w = shortsToWatch(url); if (w) wc.executeJavaScript(`location.replace(${JSON.stringify(w)})`).catch(() => {}) }) // replace: Back tidak kembali ke Shorts lalu dialihkan lagi
   // renderer crash: tab di belakang ditidurkan (dimuat ulang saat dipilih), tab yang tampil -> tanya muat ulang
   wc.on('render-process-gone', (_, d) => {
     if (d.reason === 'clean-exit' || !state.tabs.includes(t)) return
@@ -1114,6 +1116,28 @@ function applyBoost(wc) {
   if (b.css) wc.insertCSS(b.css, { cssOrigin: 'user' }).catch(() => {}) // user stylesheet: !important-nya menang dari CSS situs
   if (b.js) wc.executeJavaScript(`try {\n${b.js}\n} catch (e) { console.error('Almac Boost:', e) }`).catch(() => {})
 }
+// YouTube tanpa Shorts (pengaturan): rak & menu Shorts disembunyikan, link /shorts/ID dibuka di player biasa
+const isYouTube = url => /(^|\.)youtube\.com$/.test(hostOf(url))
+// CSS selalu dipasang di YouTube, aktif hanya saat <html almac-no-shorts>: on/off cukup ganti atribut, tanpa reload
+// (removeInsertedCSS user-origin tidak memulihkan tampilan di Electron 44)
+const SHORTS_CSS = ['ytd-reel-shelf-renderer', 'ytd-rich-shelf-renderer[is-shorts]', 'ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts])',
+  'ytd-rich-section-renderer:has(a[href^="/shorts/"])', 'grid-shelf-view-model:has(a[href^="/shorts/"])', 'ytm-shorts-lockup-view-model',
+  'ytd-rich-item-renderer:has(a[href^="/shorts/"])', 'ytd-video-renderer:has(a[href^="/shorts/"])', 'ytd-grid-video-renderer:has(a[href^="/shorts/"])',
+  'ytd-guide-entry-renderer:has(a[href^="/shorts"])', 'ytd-mini-guide-entry-renderer:has(a[href^="/shorts"])',
+  'yt-tab-shape[tab-title="Shorts"]', 'yt-chip-cloud-chip-renderer:has([title="Shorts"])'].map(s => 'html[almac-no-shorts] ' + s).join(',\n') + ' { display: none !important }'
+// almac-skip-ads: skipper iklan di media-preload.js hanya jalan saat adblock nyala
+const ytAttrs = wc => wc.executeJavaScript(`{const h = document.documentElement; h.toggleAttribute('almac-no-shorts', ${!!state.hideShorts}); h.toggleAttribute('almac-skip-ads', ${!!state.adblock})}`).catch(() => {})
+const hideShorts = wc => { if (isYouTube(wc.getURL())) { wc.insertCSS(SHORTS_CSS, { cssOrigin: 'user' }).catch(() => {}); ytAttrs(wc) } }
+function refreshYouTube() {
+  for (const t of state.tabs) {
+    const wc = t.view?.webContents
+    if (!wc || wc.isDestroyed() || !isYouTube(wc.getURL())) continue
+    ytAttrs(wc)
+    const w = shortsToWatch(wc.getURL())
+    if (w) wc.executeJavaScript(`location.replace(${JSON.stringify(w)})`).catch(() => {})
+  }
+}
+const shortsToWatch = url => { const m = state.hideShorts && isYouTube(url) && new URL(url).pathname.match(/^\/shorts\/([\w-]+)/); return m ? `https://www.youtube.com/watch?v=${m[1]}` : null }
 // respons JSON -> viewer pohon (viewer.js); CSS menyusul hanya kalau halamannya memang JSON
 const viewJson = wc => wc.executeJavaScript(`(${jsonView})()`, true).then(ok => ok && wc.insertCSS(JSON_VIEW_CSS)).catch(() => {})
 // Zap: sorot elemen di bawah kursor, klik = sembunyikan & kembalikan selector CSS-nya. Dijalankan di halaman (toString).
@@ -1418,7 +1442,8 @@ const commands = {
     if (key === 'dlDirReset') state.dl.dir = ''
     if (key === 'pwLockAfter' && [1, 5, 15, 60].includes(value)) state.pwLockAfter = value
     if (key === 'stripTracking') state.stripTracking = !!value
-    if (key === 'adblock') { state.adblock = !!value; activeTab()?.view?.webContents.reload() } // filter kosmetik yang sudah terpasang baru hilang setelah reload
+    if (key === 'hideShorts') { state.hideShorts = !!value; refreshYouTube() }
+    if (key === 'adblock') { state.adblock = !!value; refreshYouTube(); activeTab()?.view?.webContents.reload() } // filter kosmetik yang sudah terpasang baru hilang setelah reload
     if (key === 'privateWipeAfter' && [0, 15, 30, 60].includes(value)) state.privateWipeAfter = value
     if (key === 'focusSites' && Array.isArray(value)) state.focus.sites = [...new Set(value.map(s => String(s).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '')).filter(Boolean))].slice(0, 100)
     render(true)
@@ -2790,12 +2815,13 @@ app.whenReady().then(async () => {
   setInterval(watchVpn, 5000) // GlobalProtect dll. tersambung/putus -> DoH dijeda/aktif lagi
   applyTheme()
   try {
-    // Daftar filter yang sama dipakai Ghostery/uBlock (EasyList, EasyPrivacy, dll), di-cache ke disk
-    blocker = await ElectronBlocker.fromPrebuiltAdsAndTracking(fetch, {
-      path: path.join(DATA, 'adblock.bin'),
-      read: fs.promises.readFile,
-      write: fs.promises.writeFile,
-    })
+    // Daftar filter yang sama dipakai Ghostery/uBlock (EasyList, EasyPrivacy, dll), di-cache ke disk.
+    // Cache > 1 hari diunduh ulang (perbaikan YouTube rilis tiap hari); gagal (offline) -> pakai cache lama.
+    // shortcut: hanya dicek saat Almac dibuka, tambahkan timer kalau pengguna jarang restart
+    const bin = path.join(DATA, 'adblock.bin')
+    const loadLists = read => ElectronBlocker.fromPrebuiltAdsAndTracking(fetch, { path: bin, read, write: fs.promises.writeFile })
+    const age = Date.now() - (fs.statSync(bin, { throwIfNoEntry: false })?.mtimeMs ?? 0)
+    blocker = await (age > 864e5 ? loadLists(() => Promise.reject(new Error('stale'))).catch(() => loadLists(fs.promises.readFile)) : loadLists(fs.promises.readFile))
     // ponytail: scriptlet json-edit-xhr-request yang menandai request player YouTube dengan "#reloadxhr" membuat video
     // berikutnya (klik video dari dalam YouTube) macet buffering + "Mengalami gangguan?" (player mengulang request terus).
     // Terbukti lewat bisect (tanpa scriptlet ini 4/4 normal, dengan scriptlet ini 4/4 macet). Lewati scriptlet itu saja --

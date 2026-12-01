@@ -20,6 +20,7 @@ function settingsPage(host, initialTab = 'general') {
       onclick() { almac.cmd('setting', { key: 'sleepAfter', value: v }); sleepSeg.querySelectorAll('button').forEach(b => b.className = b === this ? 'on ask' : '') },
     })))
     const bar = el('input', { type: 'checkbox', checked: s.bookmarkBar, onchange: () => almac.cmd('setting', { key: 'bookmarkBar', value: bar.checked }) })
+    const shortsCheck = el('input', { type: 'checkbox', checked: !!s.hideShorts, onchange: () => almac.cmd('setting', { key: 'hideShorts', value: shortsCheck.checked }) })
     const petCheck = el('input', { type: 'checkbox', checked: s.pet.out, onchange: () => almac.cmd('petOut', petCheck.checked) })
     const gpu = el('input', { type: 'checkbox', checked: s.hardwareAcceleration, onchange: () => almac.cmd('setting', { key: 'hardwareAcceleration', value: gpu.checked }) })
     return [
@@ -42,6 +43,7 @@ function settingsPage(host, initialTab = 'general') {
             ...(s.dl.custom ? [el('button', { type: 'button', onclick() { almac.cmd('setting', { key: 'dlDirReset' }); this.remove() } }, 'Use Downloads')] : [])),
           el('p', { className: 'modal-text', style: 'font-size:11px', textContent: 'Save to folder: files go straight to the folder above. Last used folder: straight to the folder you picked last time. Ask every time: choose the location for each download.' }))
       })(),
+      el('label', { className: 'check' }, shortsCheck, el('span', { textContent: 'Hide YouTube Shorts (Shorts links open in the normal player)' })),
       el('label', { className: 'check' }, petCheck, el('span', { textContent: 'Almi is out of her house (drag her anywhere, drop tabs on her to close them)' })),
       el('div', { className: 'row' }, el('span', { textContent: 'Default browser' }),
         s.defaultBrowser ? el('p', { className: 'modal-text', textContent: '✓ Almac is your default browser. Links from other apps open here.' })
