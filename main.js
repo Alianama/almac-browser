@@ -82,7 +82,7 @@ process.on('uncaughtException', e => {
 })
 
 let win, blocker, updater
-let state = { profiles: [], activeProfile: null, tabs: [], theme: 'system', skin: 'classic', extPrefs: {}, sitePerms: {}, sidebar: { mode: 'pinned', width: SIDEBAR }, bookmarkBar: true, favicons: {}, searchEngine: 'google', newTabPage: 'almac', sleepAfter: 10, zoom: {}, splitRatio: {}, customDns: '', dnsMode: 'auto', blockJavaScript: false, cookiePolicy: 'allow', doNotTrack: false, hardwareAcceleration: true, httpsOnly: true, stripTracking: true, adblock: true, hideShorts: false, privateWipeAfter: 0, stats: {}, pwLockAfter: 15, pwTouchId: false, dl: { mode: 'auto', dir: '', lastDir: '' }, pet: { out: false }, tabsEaten: 0, tabGroups: {}, boosts: {}, certTrust: {}, seenVersion: '', focus: { until: 0, sites: ['youtube.com', 'x.com', 'twitter.com', 'instagram.com', 'facebook.com', 'tiktok.com', 'reddit.com'] } } // splitRatio: grup split -> rasio panel kiri // sleepAfter: menit, 0 = tidak pernah // tabs: {id, profileId, url, title, favicon, lastActive, blocked, view}
+let state = { profiles: [], activeProfile: null, tabs: [], theme: 'system', skin: 'classic', extPrefs: {}, sitePerms: {}, sidebar: { mode: 'pinned', width: SIDEBAR }, bookmarkBar: true, favicons: {}, searchEngine: 'google', newTabPage: 'almac', sleepAfter: 10, zoom: {}, splitRatio: {}, customDns: '', dnsMode: 'auto', blockJavaScript: false, cookiePolicy: 'allow', doNotTrack: false, hardwareAcceleration: true, httpsOnly: true, stripTracking: true, adblock: true, hideShorts: false, privateWipeAfter: 0, stats: {}, pwLockAfter: 15, pwTouchId: false, pwDir: '', dl: { mode: 'auto', dir: '', lastDir: '' }, pet: { out: false }, tabsEaten: 0, tabGroups: {}, boosts: {}, certTrust: {}, seenVersion: '', focus: { until: 0, sites: ['youtube.com', 'x.com', 'twitter.com', 'instagram.com', 'facebook.com', 'tiktok.com', 'reddit.com'] } } // splitRatio: grup split -> rasio panel kiri // sleepAfter: menit, 0 = tidak pernah // tabs: {id, profileId, url, title, favicon, lastActive, blocked, view}
 const ctx = {} // profileId -> { ses, extensions }
 let nextTabId = 1
 let modalOpen = false // modal pixel terbuka -> halaman web (native view) disembunyikan
@@ -146,13 +146,22 @@ const thirdParty = d => {
 }
 const dropCookies = d => state.cookiePolicy === 'block_all' || (state.cookiePolicy === 'block_third_party' && thirdParty(d))
 // ---- Almac Passwords: brankas terenkripsi (lihat passwords.js), satu untuk semua profil seperti Keychain ----
-const vault = passwords.createVault(path.join(DATA, 'passwords.vault'))
+// state.pwDir: folder brankas, mis. folder Google Drive for Desktop -> file terenkripsi ikut tersinkron ke Mac lain ('' = folder data Almac)
+const vaultFile = (dir = state.pwDir) => path.join(dir || DATA, 'passwords.vault')
+const vault = passwords.createVault(() => vaultFile())
+// folder default: "My Drive/Almac Passwords" di akun Google Drive for Desktop pertama (lewati folder lama "Akun (tanggal)")
+function pwDriveDir() {
+  const cloud = path.join(app.getPath('home'), 'Library', 'CloudStorage')
+  let acct
+  try { acct = fs.readdirSync(cloud).filter(n => /^GoogleDrive-[^ ]+$/.test(n)).sort()[0] } catch {}
+  return acct && fs.existsSync(path.join(cloud, acct, 'My Drive')) ? path.join(cloud, acct, 'My Drive', 'Almac Passwords') : ''
+}
 const TOUCH_FILE = path.join(DATA, 'passwords.touchid') // kunci brankas, dienkripsi safeStorage (kunci di Keychain macOS)
 let pwLastUse = 0
 const pwTouch = () => { pwLastUse = Date.now() }
 // origin yang sama dianggap sama dengan/tanpa www (seperti Keychain); subdomain lain tidak (mis. user.github.io)
 const pwOrigin = url => { try { const u = new URL(url); return u.protocol + '//' + u.host.replace(/^www\./, '') } catch { return '' } }
-const pwPublic = e => ({ id: e.id, origin: e.origin, host: new URL(e.origin).host, username: e.username, title: e.title || '', notes: e.notes || '', hasOtp: !!e.otp, updated: e.updated })
+const pwPublic = e => ({ id: e.id, origin: e.origin, host: new URL(e.origin).host, username: e.username, title: e.title || '', group: e.group || '', notes: e.notes || '', hasOtp: !!e.otp, updated: e.updated })
 function pwLock() {
   if (!vault.unlocked()) return
   vault.lock()
@@ -164,12 +173,12 @@ function pwAfterUnlock() {
   if (state.pwTouchId && safeStorage.isEncryptionAvailable()) fs.writeFileSync(TOUCH_FILE, safeStorage.encryptString(vault.key().toString('base64')), { mode: 0o600 })
   render(true)
 }
-function pwUpsert({ id, url, origin, username = '', password, title, notes, otp }) {
+function pwUpsert({ id, url, origin, username = '', password, title, notes, otp, group }) {
   origin = pwOrigin(origin || url)
   if (!origin || !password) throw new Error('URL and password are required')
   const list = vault.data.entries
   const e = (id && list.find(e => e.id === id)) || list.find(e => e.origin === origin && e.username === username)
-  const fields = { origin, username, password, ...(title !== undefined && { title }), ...(notes !== undefined && { notes }), ...(otp !== undefined && { otp }), updated: Date.now() }
+  const fields = { origin, username, password, ...(title !== undefined && { title }), ...(notes !== undefined && { notes }), ...(otp !== undefined && { otp }), ...(group !== undefined && { group: String(group).trim().slice(0, 100) }), updated: Date.now() }
   e ? Object.assign(e, fields) : list.push({ id: uid('k'), created: Date.now(), ...fields })
 }
 const pendingPw = new Map() // id -> {origin, username, password} menunggu jawaban user
@@ -184,6 +193,7 @@ function pwOffer(t) {
     if (same?.password === c.password) return
     c.update = !!same
   }
+  c.group = state.profiles.find(p => p.id === t.profileId)?.name || ''
   const id = ++pwSeq
   pendingPw.set(id, c)
   // password ikut dikirim ke UI Almac (bukan ke halaman) supaya bisa dilihat & dikoreksi sebelum disimpan
@@ -541,7 +551,7 @@ function flush() {
     allSleeping: !state.tabs.some(t => t.view),
     blockedToday: state.stats[dayKey()] || 0,
     dl: { mode: state.dl.mode, dir: state.dl.dir && fs.existsSync(state.dl.dir) ? state.dl.dir : app.getPath('downloads'), custom: !!state.dl.dir && fs.existsSync(state.dl.dir) }, /* folder yang benar-benar dipakai */ appVersion: app.getVersion(), defaultBrowser: app.isDefaultProtocolClient('https'), canSetDefault: app.isPackaged && MAC, pet: { out: !!state.pet.out }, tabsEaten: state.tabsEaten || 0, update: updater?.get() || { status: 'idle' },
-    pw: { setup: vault.exists(), unlocked: vault.unlocked(), touchId: state.pwTouchId && fs.existsSync(TOUCH_FILE), canTouchId: process.platform === 'darwin' && systemPreferences.canPromptTouchID?.() && safeStorage.isEncryptionAvailable(), lockAfter: state.pwLockAfter },
+    pw: { setup: vault.exists(), unlocked: vault.unlocked(), hasDrive: !!pwDriveDir(), dir: state.pwDir ? state.pwDir.replace(app.getPath('home'), '~') : '', touchId: state.pwTouchId && fs.existsSync(TOUCH_FILE), canTouchId: process.platform === 'darwin' && systemPreferences.canPromptTouchID?.() && safeStorage.isEncryptionAvailable(), lockAfter: state.pwLockAfter },
   })
   const petState = JSON.stringify({ sleeping: !state.tabs.some(t => t.view), today: state.stats[dayKey()] || 0 })
   if (petWin && petState !== petSent) { petSent = petState; petWin.webContents.send('pet-state', JSON.parse(petState)) }
@@ -1314,7 +1324,7 @@ const READER_CSS = `html[data-almac-reader] body { all: initial; display: block;
 // halaman internal ala Chrome (chrome://settings dst.). TAB_PAGES = halaman penuh almac://<nama>/<bagian> di area halaman
 // (digambar UI, tanpa webContents); sisanya membuka dialog Almac yang setara
 const INTERNAL_PAGES = ['settings', 'history', 'bookmarks', 'downloads', 'extensions', 'passwords', 'newtab', 'version', 'about']
-const TAB_PAGES = { downloads: 'Downloads', history: 'History', bookmarks: 'Bookmarks', extensions: 'Extensions', settings: 'Settings' }
+const TAB_PAGES = { downloads: 'Downloads', history: 'History', bookmarks: 'Bookmarks', passwords: 'Passwords', extensions: 'Extensions', settings: 'Settings' }
 const isInternal = url => /^almac:\/\//i.test(url || '')
 // here = di tab aktif (diketik di kolom alamat); selain itu pakai tab halaman itu yang sudah ada di workspace, atau tab baru
 function openPage(page, here) {
@@ -2010,7 +2020,7 @@ const commands = {
     flush(); saveAllSync()
     const dir = uniquePath(r.filePaths[0], `Almac Backup ${dayKey()}`)
     fs.mkdirSync(dir)
-    for (const f of BACKUP_FILES) if (fs.existsSync(path.join(DATA, f))) fs.copyFileSync(path.join(DATA, f), path.join(dir, f))
+    for (const f of BACKUP_FILES) { const src = f === 'passwords.vault' ? vaultFile() : path.join(DATA, f); if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dir, f)) }
     toast('Backup saved to ' + dir.replace(app.getPath('home'), '~'))
     shell.showItemInFolder(dir)
   },
@@ -2029,6 +2039,12 @@ const commands = {
     if (response !== 0) return
     for (const tm of [stateTimer, historyTimer, bookmarkTimer, downloadTimer]) clearTimeout(tm)
     for (const f of BACKUP_FILES) { const src = path.join(dir, f); if (fs.existsSync(src)) fs.copyFileSync(src, path.join(DATA, f)) }
+    // brankas dipulihkan ke folder yang tercatat di backup (mis. Google Drive) kalau ada di Mac ini, kalau tidak ke folder Almac
+    const restored = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))
+    if (restored.pwDir && fs.existsSync(path.join(dir, 'passwords.vault'))) {
+      if (fs.existsSync(restored.pwDir)) fs.copyFileSync(path.join(dir, 'passwords.vault'), vaultFile(restored.pwDir))
+      else writeAtomicSync(STATE_FILE, JSON.stringify({ ...restored, pwDir: '' }))
+    }
     app.relaunch(); app.exit(0) // exit (bukan quit): before-quit tidak menimpa data hasil restore
   },
 
@@ -2282,7 +2298,7 @@ Object.assign(queries, {
   },
   pwList: needVault((q = '') => {
     q = q.trim().toLowerCase()
-    return vault.data.entries.filter(e => !q || (e.origin + ' ' + e.username + ' ' + (e.title || '')).toLowerCase().includes(q))
+    return vault.data.entries.filter(e => !q || [e.origin, e.username, e.title, e.group].join(' ').toLowerCase().includes(q))
       .sort((a, b) => a.origin.localeCompare(b.origin) || a.username.localeCompare(b.username)).map(pwPublic)
   }),
   pwNever: needVault(() => vault.data.never.slice().sort()),
@@ -2304,7 +2320,48 @@ Object.assign(queries, {
     return true
   }),
   pwSave: needVault(entry => { pwUpsert(entry); vault.save(); return true }),
-  pwDelete: needVault(id => { vault.data.entries = vault.data.entries.filter(e => e.id !== id); vault.save(); return true }),
+  pwDelete: needVault(id => { vault.remove(String(id)); return true }),
+  // satu sel di tabel almac://passwords
+  pwPatch: needVault(({ id, field, value }) => {
+    const e = vault.data.entries.find(e => e.id === id)
+    if (!e || !['title', 'username', 'password', 'notes', 'group', 'origin'].includes(field)) return false
+    value = String(value ?? '').slice(0, field === 'notes' ? 5000 : 1000)
+    if (field === 'origin') { value = pwOrigin(/^[a-z]+:\/\//i.test(value) ? value : 'https://' + value); if (!value) throw new Error('Invalid website') }
+    if (field === 'password' && !value) throw new Error('Password cannot be empty')
+    if (field !== 'password' && field !== 'notes') value = value.trim()
+    Object.assign(e, { [field]: value, updated: Date.now() })
+    vault.save(); return pwPublic(e)
+  }),
+  // pindahkan brankas: 'drive' = folder default di Google Drive for Desktop, 'pick' = pilih sendiri, 'local' = kembali ke folder Almac
+  pwMove: async to => {
+    const reset = to === 'local'
+    let dir = DATA
+    if (to === 'drive') {
+      if (!pwDriveDir()) throw new Error('Google Drive for Desktop not found. Install it and sign in, or choose a folder.')
+      dir = pwDriveDir(); fs.mkdirSync(dir, { recursive: true })
+    } else if (to === 'pick') {
+      const r = await dialog.showOpenDialog(win, { title: 'Choose a folder for Almac Passwords (e.g. inside Google Drive)', defaultPath: path.dirname(pwDriveDir() || app.getPath('home')), properties: ['openDirectory', 'createDirectory'] })
+      if (r.canceled || !r.filePaths[0]) return null
+      dir = r.filePaths[0]
+    } else if (!reset) return null
+    const from = vaultFile(), dest = vaultFile(dir)
+    if (from === dest) return null
+    pwLock()
+    if (fs.existsSync(dest)) {
+      if (fs.existsSync(from)) {
+        const { response } = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Use That Vault', 'Cancel'], defaultId: 1, cancelId: 1, message: 'This folder already has an Almac Passwords vault',
+          detail: `Probably from another Mac. Almac will use it (unlock with its master password). Your current vault is not merged into it and stays at ${from.replace(app.getPath('home'), '~')}.` })
+        if (response !== 0) return null
+      }
+    } else if (fs.existsSync(from)) {
+      fs.copyFileSync(from, dest)
+      if (!fs.readFileSync(dest).equals(fs.readFileSync(from))) throw new Error('Could not copy the vault to that folder')
+      if (path.dirname(from) === DATA) fs.renameSync(from, from + '.moved') // cadangan lama, tetap terenkripsi; salinan di Drive tidak disentuh (dipakai Mac lain)
+    }
+    state.pwDir = reset ? '' : dir
+    render(true)
+    return state.pwDir
+  },
   pwGenerate: () => passwords.generate(),
   // jawaban tawaran simpan; 'locked' = brankas terkunci lagi (auto-lock) -> UI minta buka lalu kirim ulang, tawaran tidak hilang
   pwAnswer: ({ id, action, username, password }) => {
@@ -2313,7 +2370,11 @@ Object.assign(queries, {
     if (action !== 'skip' && !vault.unlocked()) return 'locked'
     pendingPw.delete(id)
     if (action === 'never') { if (!vault.data.never.includes(c.origin)) vault.data.never.push(c.origin) }
-    else if (action === 'save') pwUpsert({ origin: c.origin, username: String(username ?? c.username).trim().slice(0, 500), password: String(password || c.password).slice(0, 1000) })
+    else if (action === 'save') {
+      const user = String(username ?? c.username).trim().slice(0, 500)
+      const isNew = !vault.data.entries.some(e => e.origin === c.origin && e.username === user) // grup entri lama tidak diganti
+      pwUpsert({ origin: c.origin, username: user, password: String(password || c.password).slice(0, 1000), ...(isNew && { group: c.group }) })
+    }
     else return false
     vault.save(); pwTouch()
     return true
@@ -2323,8 +2384,8 @@ Object.assign(queries, {
     if (!key) throw new Error('Host is required')
     const d = Object.fromEntries(DEVICE_FIELDS.map(k => [k, String(f[k] || '').trim().slice(0, k === 'notes' ? 5000 : 200)]))
     vault.data.devices ||= {}
-    if (DEVICE_FIELDS.some(k => d[k])) vault.data.devices[key] = { ...d, updated: Date.now() }
-    else delete vault.data.devices[key]
+    if (!DEVICE_FIELDS.some(k => d[k])) { vault.remove('dev:' + key); return true }
+    vault.data.devices[key] = { ...d, updated: Date.now() }
     vault.save(); return true
   }),
   deviceList: needVault((q = '') => {

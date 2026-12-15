@@ -26,30 +26,70 @@ function open(key, blob) {
   try { return Buffer.concat([d.update(b.subarray(32, b.length - 16)), d.final()]).toString('utf8') } catch { return null }
 }
 
+// Gabungkan dua isi brankas (perangkat lain menulis lewat folder Google Drive/iCloud): per entri yang `updated`-nya terbaru menang,
+// yang dihapus dicatat di `deleted` (id -> waktu) supaya tidak muncul lagi dari salinan lama.
+function merge(a, b) {
+  const deleted = { ...b.deleted }
+  for (const [id, t] of Object.entries(a.deleted || {})) deleted[id] = Math.max(t, deleted[id] || 0)
+  const alive = (id, t) => !(deleted[id] >= (t || 0))
+  const newest = (x, y) => !x || (y.updated || 0) >= (x.updated || 0) ? y : x
+  const byId = new Map(), byLogin = new Map()
+  for (const e of [...(b.entries || []), ...(a.entries || [])]) byId.set(e.id, newest(byId.get(e.id), e))
+  // login yang sama dibuat terpisah di dua perangkat (id beda) -> simpan yang terbaru saja
+  for (const e of byId.values()) if (alive(e.id, e.updated)) { const k = e.origin + '\n' + e.username; byLogin.set(k, newest(byLogin.get(k), e)) }
+  const devices = {}
+  for (const [k, d] of [...Object.entries(b.devices || {}), ...Object.entries(a.devices || {})]) if (alive('dev:' + k, d.updated)) devices[k] = newest(devices[k], d)
+  // shortcut: daftar "never" digabung (union), jadi menghapus situs dari daftar itu bisa kembali dari perangkat lain
+  return { ...b, ...a, entries: [...byLogin.values()], never: [...new Set([...(b.never || []), ...(a.never || [])])], devices, deleted }
+}
+
+// file: path brankas, atau fungsi yang mengembalikannya (lokasi bisa dipindah ke folder Google Drive)
 function createVault(file) {
-  let key = null, salt = null, data = null
-  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'))
+  const where = typeof file === 'function' ? file : () => file
+  let key = null, salt = null, data = null, seen = null, seenMtime = 0 // seen = blob terakhir yang kita baca/tulis
+  const read = () => JSON.parse(fs.readFileSync(where(), 'utf8'))
   const saltOf = blob => Buffer.from(Buffer.from(blob, 'base64').subarray(0, 16))
+  const mtime = () => { try { return fs.statSync(where()).mtimeMs } catch { return 0 } }
+  // ambil perubahan dari perangkat lain. strict: tolak kalau file dikunci master password lain (jangan ditimpa)
+  function pull(strict) {
+    if (!key) return
+    const m = mtime()
+    if (!m || m === seenMtime) return
+    const f = read()
+    if (f.data !== seen) {
+      const other = open(key, f.data)
+      if (other === null) {
+        if (strict) throw new Error('The vault was changed on another device with a different master password. Lock and unlock it again.')
+        return
+      }
+      data = merge(data, JSON.parse(other))
+      seen = f.data
+    }
+    seenMtime = m
+  }
   // tulis ke file sementara lalu rename: brankas tidak pernah setengah tertulis kalau app mati di tengah jalan
   function write() {
-    const tmp = file + '.tmp'
-    fs.writeFileSync(tmp, JSON.stringify({ v: 1, kdf: 'pbkdf2-sha256', iter: ITER, data: seal(key, salt, JSON.stringify(data)) }), { mode: 0o600 })
+    pull(true)
+    const file = where(), tmp = file + '.tmp'
+    seen = seal(key, salt, JSON.stringify(data))
+    fs.writeFileSync(tmp, JSON.stringify({ v: 1, kdf: 'pbkdf2-sha256', iter: ITER, data: seen }), { mode: 0o600 })
     fs.renameSync(tmp, file)
+    seenMtime = mtime()
   }
   function useKey(k, blob) {
     const plain = open(k, blob)
     if (plain === null) return false
-    key = k; salt = saltOf(blob); data = JSON.parse(plain)
-    data.entries ||= []; data.never ||= []
+    key = k; salt = saltOf(blob); data = JSON.parse(plain); seen = blob; seenMtime = mtime()
+    data.entries ||= []; data.never ||= []; data.deleted ||= {}
     return true
   }
   return {
-    exists: () => fs.existsSync(file),
+    exists: () => fs.existsSync(where()),
     unlocked: () => !!key,
-    get data() { return data },
+    get data() { try { pull(false) } catch {} return data },
     setup(password) {
-      if (fs.existsSync(file)) throw new Error('Vault already exists')
-      salt = crypto.randomBytes(16); key = derive(password, salt); data = { entries: [], never: [] }
+      if (fs.existsSync(where())) throw new Error('Vault already exists')
+      salt = crypto.randomBytes(16); key = derive(password, salt); data = { entries: [], never: [], deleted: {} }
       write()
     },
     unlock(password) {
@@ -59,11 +99,17 @@ function createVault(file) {
     unlockWithKey: k => useKey(k, read().data), // Touch ID: kunci turunan disimpan terenkripsi oleh safeStorage
     key: () => key && Buffer.from(key),
     save: write,
-    lock() { key?.fill(0); key = null; salt = null; data = null },
+    // hapus entri (id) atau catatan perangkat ('dev:' + host) dengan tanda hapus, supaya merge tidak menghidupkannya lagi
+    remove(id) {
+      data.deleted[id] = Date.now()
+      if (id.startsWith('dev:')) delete data.devices?.[id.slice(4)]; else data.entries = data.entries.filter(e => e.id !== id)
+      write()
+    },
+    lock() { key?.fill(0); key = null; salt = null; data = null; seen = null; seenMtime = 0 },
     changePassword(oldPassword, newPassword) {
       const f = read()
       const k = derive(oldPassword, saltOf(f.data), f.iter)
-      if (open(k, f.data) === null) return false
+      if (!useKey(k, f.data)) return false // isi dimuat dulu: brankas yang terkunci tidak tertimpa kosong
       salt = crypto.randomBytes(16); key = derive(newPassword, salt)
       write()
       return true
@@ -109,4 +155,4 @@ function toCsv(entries) {
   return ['Title,URL,Username,Password,Notes,OTPAuth', ...entries.map(e => [e.title || new URL(e.origin).hostname, e.origin, e.username, e.password, e.notes, e.otp].map(cell).join(','))].join('\n') + '\n'
 }
 
-module.exports = { createVault, generate, parseCsv, toCsv, seal, open, derive }
+module.exports = { createVault, merge, generate, parseCsv, toCsv, seal, open, derive }

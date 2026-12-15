@@ -299,7 +299,7 @@ function downloadRow(d) {
       ...(!live ? [act('x', 'Remove from list', 'dlRemove')] : [])))
 }
 
-const PAGE_NAV = [['downloads', 'Downloads', 'download'], ['history', 'History', 'clock'], ['bookmarks', 'Bookmarks', 'star'], ['extensions', 'Extensions', 'ext'], ['settings', 'Settings', 'gear']]
+const PAGE_NAV = [['downloads', 'Downloads', 'download'], ['history', 'History', 'clock'], ['bookmarks', 'Bookmarks', 'star'], ['passwords', 'Passwords', 'key'], ['extensions', 'Extensions', 'ext'], ['settings', 'Settings', 'gear']]
 const PAGE_BTN = { downloads: '#dlBtn', history: '#historyBtn', extensions: '#extBtn' }
 let pageKey = '', pageVer = '', pageList = null, pageSearch = null
 function renderPage(s) {
@@ -310,7 +310,7 @@ function renderPage(s) {
   const [, name, sub] = m
   const key = `${name}/${sub}|${s.activeProfile}`
   // isi daftar dimuat ulang saat datanya berubah (progres unduhan, bookmark, ekstensi); kolom cari tidak dibangun ulang
-  const ver = String({ downloads: s.downloadsVersion, bookmarks: s.bookmarksVersion, extensions: JSON.stringify(s.extensions) }[name] ?? '')
+  const ver = String({ downloads: s.downloadsVersion, bookmarks: s.bookmarksVersion, extensions: JSON.stringify(s.extensions), passwords: s.pw.unlocked + s.pw.dir }[name] ?? '')
   if (key === pageKey && ver === pageVer) return
   const fresh = key !== pageKey
   pageKey = key; pageVer = ver
@@ -371,6 +371,13 @@ const PAGES = {
         rowBtn('edit', 'Edit', () => editBookmark(b)), rowBtn('x', 'Delete bookmark', () => almac.cmd('bookmarkRemove', b.id))), { oncontextmenu: e => bookmarkCtx(b, e) }))
         : pageEmpty(q ? 'No matching bookmarks.' : 'No bookmarks yet. Press ⌘D or the star icon in the address bar, or import from Chrome/Brave.')
     },
+  },
+  passwords: {
+    search: 'Search sites, usernames, groups',
+    tools: () => [tool('plus', 'Add', () => editPassword(null, () => fillPage('passwords'))),
+      tool('download', 'Import CSV', async () => { const r = await askErr('pwImport'); if (r?.error) toast('Import failed: ' + r.error, 'warn'); else if (r) { toast(`Imported ${r.added} new, ${r.updated} updated`, 'download'); fillPage('passwords') } }),
+      tool('file', 'Export CSV', () => exportPasswords()), tool('gear', 'Settings', () => passwordSettings()), tool('lock', 'Lock', () => almac.cmd('pwLock'))],
+    fill: q => passwordTable(q),
   },
   extensions: {
     tools: () => [tool('plus', 'Chrome Web Store', () => almac.cmd('webStore')), tool('folderOpen', 'Load unpacked', () => almac.cmd('extLoadUnpacked'))],
@@ -1705,7 +1712,7 @@ function pwUnlockModal(reason = '') {
 }
 const pwReady = async reason => lastState.pw.unlocked || await pwUnlockModal(reason)
 
-lazy('passwords', 'openPasswords', 'openDevices')
+lazy('passwords', 'openPasswords', 'openDevices', 'passwordTable', 'passwordSettings', 'exportPasswords', 'editPassword')
 
 // tawaran simpan setelah login (main menunggu halaman pindah dulu)
 almac.onPwSave(async ({ id, host, username, password, update }) => {
